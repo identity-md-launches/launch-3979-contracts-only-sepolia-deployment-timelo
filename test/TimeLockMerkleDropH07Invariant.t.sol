@@ -3,23 +3,26 @@ pragma solidity 0.8.24;
 
 import {CommonBase} from "forge-std/Base.sol";
 import {StdUtils} from "forge-std/StdUtils.sol";
-import {Test} from "forge-std/Test.sol";
 import {TimeLockMerkleDropH07 as Drop} from "../src/TimeLockMerkleDropH07.sol";
+import {MerkleDropFixture} from "./helpers/MerkleDropFixture.sol";
 
 uint256 constant UNLOCK = 1798675200;
 uint256 constant EXPIRY = 1798761600;
 address constant OWNER = 0x293a101C65A367263141E0F354f1c6fCD190CEf3;
-bytes32 constant ROOT = 0x061ddb10b7a1203c5c58bf64c42ab1159e1bcb2a8964c4ed40f7a50105d4ace9;
 
 contract DropHandler is CommonBase, StdUtils {
     struct FirstClaim {
         address claimant;
+        bytes32 leaf;
         uint256 timestamp;
     }
 
     Drop private immutable drop;
     address[3] private actors;
     uint256[8] private indices;
+    // Genuine members of the fixture tree, each with its own two-level proof.
+    bytes32[4] private leaves;
+    bytes32[][4] private proofs;
 
     mapping(uint256 => FirstClaim) public firstClaim;
     mapping(address => uint256) public expectedBalance;
@@ -27,10 +30,20 @@ contract DropHandler is CommonBase, StdUtils {
     uint256 public swept;
     bool public unexpectedOutcome;
 
-    constructor(Drop drop_, address[3] memory actors_, uint256[8] memory indices_) {
+    constructor(
+        Drop drop_,
+        address[3] memory actors_,
+        uint256[8] memory indices_,
+        bytes32[4] memory leaves_,
+        bytes32[][4] memory proofs_
+    ) {
         drop = drop_;
         actors = actors_;
         indices = indices_;
+        leaves = leaves_;
+        for (uint256 i; i < proofs_.length; ++i) {
+            proofs[i] = proofs_[i];
+        }
         for (uint256 i; i < actors.length; ++i) {
             expectedBalance[actors[i]] = actors[i].balance;
         }
@@ -55,11 +68,21 @@ contract DropHandler is CommonBase, StdUtils {
         }
     }
 
-    function claim(uint8 actorSeed, uint8 indexSeed, bool invalidProof) external {
+    function claim(uint8 actorSeed, uint8 indexSeed, uint8 leafSeed, uint8 witnessSeed) external {
         address claimant = actors[actorSeed % actors.length];
         uint256 index = indices[indexSeed % indices.length];
-        // ROOT with no siblings verifies directly. One zero sibling changes the result.
-        bytes32[] memory proof = new bytes32[](invalidProof ? 1 : 0);
+        uint256 member = leafSeed % leaves.length;
+        bytes32 leaf = leaves[member];
+        bytes32[] memory proof = proofs[member];
+        // Half the attempts are genuine; the rest use another member's proof or the bare public root.
+        uint256 witness = witnessSeed % 4;
+        bool invalidProof = witness > 1;
+        if (witness == 2) {
+            proof = proofs[(member + 1) % leaves.length];
+        } else if (witness == 3) {
+            leaf = drop.MERKLE_ROOT();
+            proof = new bytes32[](0);
+        }
         uint256 timestamp = vm.getBlockTimestamp();
         bytes memory expectedError;
         if (timestamp < UNLOCK) {
@@ -72,8 +95,8 @@ contract DropHandler is CommonBase, StdUtils {
             expectedError = abi.encodeWithSelector(Drop.InvalidProof.selector);
         }
 
-        if (_call(claimant, 0, abi.encodeCall(drop.claim, (index, ROOT, proof)), expectedError)) {
-            firstClaim[index] = FirstClaim(claimant, timestamp);
+        if (_call(claimant, 0, abi.encodeCall(drop.claim, (index, leaf, proof)), expectedError)) {
+            firstClaim[index] = FirstClaim(claimant, leaf, timestamp);
         }
     }
 
@@ -116,7 +139,7 @@ contract DropHandler is CommonBase, StdUtils {
 
 /// forge-config: default.invariant.runs = 256
 /// forge-config: default.invariant.depth = 64
-contract TimeLockMerkleDropH07InvariantTest is Test {
+contract TimeLockMerkleDropH07InvariantTest is MerkleDropFixture {
     Drop private drop;
     DropHandler private handler;
     address[3] private actors;
@@ -125,12 +148,16 @@ contract TimeLockMerkleDropH07InvariantTest is Test {
 
     function setUp() public {
         vm.warp(UNLOCK - 1);
-        drop = new Drop();
+        drop = _deployFixtureDrop();
         actors = [makeAddr("alice"), makeAddr("bob"), makeAddr("carol")];
         for (uint256 i; i < actors.length; ++i) {
             vm.deal(actors[i], 10 ether);
         }
-        handler = new DropHandler(drop, actors, indices);
+        bytes32[][4] memory proofs;
+        for (uint256 i; i < leaves.length; ++i) {
+            proofs[i] = _proof(i);
+        }
+        handler = new DropHandler(drop, actors, indices, leaves, proofs);
         targetContract(address(handler));
     }
 
@@ -153,12 +180,12 @@ contract TimeLockMerkleDropH07InvariantTest is Test {
     function invariant_bitmapAndRecordsMatchFirstSuccessfulClaims() public view {
         for (uint256 i; i < indices.length; ++i) {
             uint256 index = indices[i];
-            (address first, uint256 expectedTime) = handler.firstClaim(index);
+            (address first, bytes32 expectedLeaf, uint256 expectedTime) = handler.firstClaim(index);
             (address claimant, bytes32 leaf, uint64 claimedAt) = drop.claimRecord(index);
             bool claimed = first != address(0);
             assertEq(drop.isClaimed(index), claimed);
             assertEq(claimant, first);
-            assertEq(leaf, claimed ? ROOT : bytes32(0));
+            assertEq(leaf, expectedLeaf);
             assertEq(claimedAt, expectedTime);
         }
     }

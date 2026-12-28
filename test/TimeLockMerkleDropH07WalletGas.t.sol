@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
+import {MerkleDropFixture} from "./helpers/MerkleDropFixture.sol";
 import {WalletGas} from "./helpers/WalletGas.sol";
 import {TimeLockMerkleDropH07} from "../src/TimeLockMerkleDropH07.sol";
 
@@ -16,7 +17,7 @@ contract SweepPayee {
     }
 }
 
-contract TimeLockMerkleDropH07WalletGasTest is WalletGas {
+contract TimeLockMerkleDropH07WalletGasTest is WalletGas, MerkleDropFixture {
     TimeLockMerkleDropH07 private drop;
 
     function setUp() public {
@@ -50,15 +51,15 @@ contract TimeLockMerkleDropH07WalletGasTest is WalletGas {
 
     function test_walletGasClaimInNewAndPartlyFilledBitmapWord() public {
         address claimant = makeAddr("claimant");
-        bytes32 root = drop.MERKLE_ROOT();
-        bytes32[] memory proof = new bytes32[](0);
+        // Genuine two-level proofs, so the measured gas includes the Merkle hashing of a real claim.
+        drop = _deployFixtureDrop();
         vm.warp(drop.UNLOCK_AT());
-        bytes memory data = abi.encodeCall(drop.claim, (255, root, proof));
+        bytes memory data = abi.encodeCall(drop.claim, (255, leaves[3], _proof(3)));
         assertSameAtWalletGas(claimant, address(drop), data);
-        drop.claim(0, root, proof);
+        drop.claim(0, leaves[0], _proof(0));
         assertSameAtWalletGas(claimant, address(drop), data);
         vm.prank(claimant);
-        drop.claim(255, root, proof);
+        drop.claim(255, leaves[3], _proof(3));
         assertTrue(drop.isClaimed(0));
         assertTrue(drop.isClaimed(255));
     }
