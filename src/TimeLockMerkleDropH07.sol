@@ -7,6 +7,7 @@ import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol
 /// @title Hour 07 — Night Parade: Scythe Stride 5 Wakes Every Mushroom Daemon
 /// @notice Non-token claim recorder for the cee.wtf Secret Santa (#simsanta) drop.
 /// @dev The specified raw-leaf interface does not bind a leaf to an index or caller.
+///      A claim needs a non-empty proof, so the public root is never accepted as a claimable leaf.
 ///      Ownership is fixed to the launch owner; deployment needs no arguments or external calls.
 contract TimeLockMerkleDropH07 is ReentrancyGuard {
     uint8 public constant DROP_HOUR = 7;
@@ -87,17 +88,20 @@ contract TimeLockMerkleDropH07 is ReentrancyGuard {
     }
 
     /// @notice Verifies sorted-pair Merkle membership independently of time or claim status.
+    /// @dev Pure membership as specified: `verifyLeaf(MERKLE_ROOT, [])` is true, yet `claim` refuses it.
     function verifyLeaf(bytes32 leaf, bytes32[] calldata proof) external pure returns (bool) {
         return MerkleProof.verify(proof, MERKLE_ROOT, leaf);
     }
 
     /// @notice Records the first successful caller for an index during the fixed claim window.
     /// @dev Revert precedence is time, duplicate index, then proof. No payout or external call occurs.
+    ///      An empty proof only verifies `leaf == MERKLE_ROOT`, a public constant that proves no membership,
+    ///      so it is refused with InvalidProof. The published tree must therefore have at least two leaves.
     function claim(uint256 index, bytes32 leaf, bytes32[] calldata proof) external {
         if (block.timestamp < UNLOCK_AT) revert NotYetUnlocked();
         if (block.timestamp >= EXPIRES_AT) revert DropExpired();
         if (isClaimed(index)) revert AlreadyClaimed();
-        if (!MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
+        if (proof.length == 0 || !MerkleProof.verify(proof, MERKLE_ROOT, leaf)) revert InvalidProof();
 
         _claimedBitmap[index >> 8] |= uint256(1) << (index & 255);
         // The successful time checks bound this value below EXPIRES_AT, well within uint64.

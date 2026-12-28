@@ -49,7 +49,12 @@ Test helpers under `test/` are not applications to deploy.
 1. Before `UNLOCK_AT`: `NotYetUnlocked()`.
 2. At or after `EXPIRES_AT`: `DropExpired()`.
 3. Already claimed index: `AlreadyClaimed()`.
-4. Failed `MerkleProof.verify(proof, MERKLE_ROOT, leaf)`: `InvalidProof()`.
+4. Empty `proof`, or failed `MerkleProof.verify(proof, MERKLE_ROOT, leaf)`: `InvalidProof()`.
+
+The empty-proof rule is the one place `claim` is stricter than a bare `MerkleProof.verify`.
+With no siblings, verification only compares `leaf` with `MERKLE_ROOT`, and the root is a
+public constant: without the rule any address could claim any index with
+`claim(index, MERKLE_ROOT, [])` and no knowledge of the tree.
 
 On success, it sets one bit in a bitmap containing 256 indices per word, stores
 the caller, the supplied leaf, and `uint64(block.timestamp)`, and emits:
@@ -76,35 +81,59 @@ timestamp fits into `uint64`. Records remain readable after expiry and sweeps.
 | `isWindowOpen()` | `UNLOCK_AT <= block.timestamp < EXPIRES_AT` |
 | `isClaimed(index)` | Whether that index's bitmap bit is set |
 | `claimRecord(index)` | `(address claimant, bytes32 leaf, uint64 claimedAt)`; all zero before a claim |
-| `verifyLeaf(leaf, proof)` | OpenZeppelin sorted-pair Merkle verification, independent of time and claim status |
+| `verifyLeaf(leaf, proof)` | OpenZeppelin sorted-pair Merkle verification, independent of time and claim status. Pure membership as specified: `verifyLeaf(MERKLE_ROOT, [])` is `true` although `claim` refuses that pair |
 
 ### Raw-leaf semantics and assumptions
 
-**This API does not authenticate eligibility, identity, or an index-to-leaf association.**
+**This API does not authenticate identity or an index-to-leaf association.**
 It accepts a caller-supplied digest and verifies it directly, exactly as specified.
-It does not derive the leaf from `index` or `msg.sender`, impose a tree depth, or
-require a nonempty proof. Consequently:
+It does not derive the leaf from `index` or `msg.sender` and cannot tell a leaf from
+an interior node of the tree. A witness (`leaf` plus its proof) is a bearer value:
 
-- `verifyLeaf(MERKLE_ROOT, [])` is true. During the window, any caller can use that
-  pair to claim any as-yet unclaimed index.
-- A valid leaf/proof can be reused at different indices, and a public submission
-  can be copied by another caller. The first successful transaction wins each index.
+- A claim always needs a non-empty proof. The public root on its own is refused, so a
+  caller needs at least one genuine node of the publisher's tree and its sibling path.
+- Once a witness is visible (mempool, mined calldata, a published proof file), anyone
+  can submit it. A copied transaction that lands first is recorded as claimant of that
+  index, and the original sender gets `AlreadyClaimed()` there.
+- A valid witness can be reused at any other unclaimed index, by any caller. A member
+  whose index was taken can therefore still record the leaf at a free index, and an
+  observer can occupy indices other members meant to use.
+- Every hash on a member's path, and every sibling in a proof, verifies as a `leaf`
+  with the remaining shorter proof.
 - A relayer is recorded as claimant, not the person on whose behalf it submits.
 
-The specification is preserved without adding a leaf schema or changing the root.
 Off-chain consumers must not treat a record alone as proof that the claimant was
-an intended recipient. Any off-chain reward policy needs its own validation of the
-publisher's data and the claimant. If authenticated allocation is required, the
-API specification would need to change before deployment; this immutable contract
-cannot be repaired through an admin operation.
+an intended recipient: check the recorded `leaf` against the publisher's leaf list
+and apply the campaign's own rule for who a leaf belongs to. Claims move no ETH and
+no token, so what is at stake is the meaning of the record, not funds.
 
-No tree, leaf encoding, index list, or nonempty proof for the fixed root was supplied.
-Successful application tests therefore use the verifier's valid root/empty-proof
-case, explicitly labeled in the tests. They do not substitute a different root,
-mock the verifier, or edit contract storage. Nonempty proof processing is checked
-against an independent sorted-pair calculation, and invalid proofs are tested.
-A publisher-provided nonempty success vector remains an operational integration
-check if the campaign uses such proofs.
+**Open decision for the requester.** Binding a claim to its index and caller on chain
+(for example requiring `leaf == keccak256(bytes.concat(keccak256(abi.encode(index, msg.sender))))`)
+closes all four cases above, but it is only correct if the tree behind `MERKLE_ROOT`
+was built from leaves of exactly that shape. The leaf encoding was not part of the
+brief, and a wrong guess would make every genuine claim revert in a contract that
+cannot be repaired. The raw-leaf interface is therefore kept as specified. If the
+publisher's encoding includes the index and the claimant address, that rule should be
+added before deployment; after deployment nothing can change it.
+
+**The tree must have at least two leaves.** A one-leaf tree has the root as its only
+leaf and the empty proof as its only witness, which `claim` refuses. If the published
+tree for this hour is a single leaf, no claim can ever succeed and the root or the
+rule must change before deployment.
+
+No tree, leaf list or proof for the fixed root was supplied, so no accepted claim
+input for the production root exists in this repository. Tests split accordingly:
+
+- On the unmodified contract: constants, time gates, the refusal of the public root
+  and of every empty proof, and fuzzed random witnesses.
+- Successful claims, duplicates, bitmap behaviour and tampered witnesses run on the
+  production creation code with only the 32-byte `MERKLE_ROOT` constant replaced by the
+  root of a four-leaf fixture tree (`test/helpers/MerkleDropFixture.sol`). A test
+  asserts that the runtime code is otherwise byte-identical. Nothing is mocked and no
+  storage is edited.
+
+A claim with one of the publisher's real proofs against the production root remains
+an integration check for the campaign to run, on a fork or after launch.
 
 ## Optional ETH and the owner's responsibility
 
@@ -138,12 +167,14 @@ There are no settings or setters to initialize. The launch operator must verify
 the deployed source and bytecode on Sepolia, publish the confirmed contract address,
 and check the constant getters and `owner()` against the table above. The campaign
 publisher is responsible for any leaf data, proofs, index convention, and off-chain
-interpretation of records. The owner is responsible for safeguarding its account
+interpretation of records, for a tree of at least two leaves, and for keeping witnesses
+private until their holders have claimed. The owner is responsible for safeguarding its account
 and choosing an ETH-capable sweep recipient at or after expiry.
 
 Independent adversarial review belongs before release. Local tests are not a
-security audit. They cover the specified behavior and explicitly expose the
-raw-leaf limitation instead of asserting an address-bound allowlist.
+security audit. They cover the specified behavior and explicitly pin the
+raw-leaf limitation (`test_knownLimitation_*`, `test_rawLeafCanBeReused*`) instead of
+asserting an address-bound allowlist.
 
 ## Build and test
 
@@ -162,7 +193,10 @@ Dependencies are included for offline builds. A compiler binary is not included.
 
 - `test/TimeLockMerkleDropH07.t.sol`: claim success/failure, exact boundaries,
   records/events, error precedence, bitmap isolation and full words, maximum
-  indices, raw-leaf semantics, and zero token/fee behavior.
+  indices, refusal of the public root and of empty proofs, tampered witnesses,
+  two-leaf and one-leaf trees, raw-leaf semantics, and zero token/fee behavior.
+- `test/helpers/MerkleDropFixture.sol`: the fixture tree and the root-replaced build
+  described above. It is test scaffolding, not an application to deploy.
 - `test/TimeLockMerkleDropH07Sweep.t.sol`: expiry and owner gates, balance
   conservation, rejecting recipients and retries, authorized reentrancy, optional
   funding, and preservation of historical claims.
@@ -183,4 +217,11 @@ Production uses unmodified
 Only their required files are vendored; all called library functions are internal.
 Tests use [forge-std v1.9.6](https://github.com/foundry-rs/forge-std/releases/tag/v1.9.6),
 with its MIT and Apache licenses. No submodules or package installation are needed.
-`dependencies.lock.json` records exact file checksums and upstream source URLs.
+`dependencies.lock.json` records the SHA-256 of every vendored file and its upstream URL.
+The files under `lib/` are byte-identical to upstream, and `foundry.toml` excludes `lib/`
+from `forge fmt` so they stay that way; do not format them by explicit file path.
+To check the tree against the lock:
+
+```sh
+python3 -c "import json,hashlib,sys; bad=[f['path'] for f in json.load(open('dependencies.lock.json'))['files'] if hashlib.sha256(open(f['path'],'rb').read()).hexdigest()!=f['sha256']]; print(bad or 'all vendored files match'); sys.exit(bool(bad))"
+```

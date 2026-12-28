@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.24;
 
-import {Test} from "forge-std/Test.sol";
 import {ReentrancyGuard} from "@openzeppelin/contracts/utils/ReentrancyGuard.sol";
 import {TimeLockMerkleDropH07} from "../src/TimeLockMerkleDropH07.sol";
+import {MerkleDropFixture} from "./helpers/MerkleDropFixture.sol";
 
 contract RejectingETHReceiver {
     receive() external payable {
@@ -39,10 +39,9 @@ contract ReentrantSweepOwner {
     }
 }
 
-contract TimeLockMerkleDropH07SweepTest is Test {
+contract TimeLockMerkleDropH07SweepTest is MerkleDropFixture {
     uint256 private constant UNLOCK = 1798675200;
     uint256 private constant EXPIRY = 1798761600;
-    bytes32 private constant ROOT = 0x061ddb10b7a1203c5c58bf64c42ab1159e1bcb2a8964c4ed40f7a50105d4ace9;
     address private constant OWNER = 0x293a101C65A367263141E0F354f1c6fCD190CEf3;
 
     TimeLockMerkleDropH07 private drop;
@@ -187,22 +186,26 @@ contract TimeLockMerkleDropH07SweepTest is Test {
     }
 
     function test_sweepPreservesHistoricalClaimsAndCannotReopenWindow() public {
+        // A recorded claim needs a real witness, so this test uses the fixture-root build.
+        TimeLockMerkleDropH07 claimable = _deployFixtureDrop();
         vm.warp(UNLOCK);
         vm.prank(donor);
-        drop.claim(7, ROOT, new bytes32[](0));
-        vm.deal(address(drop), 1 ether);
+        claimable.claim(7, _leaf(), _validProof());
+        vm.deal(address(claimable), 1 ether);
         vm.warp(EXPIRY);
         vm.prank(OWNER);
-        drop.sweepAfterExpiry(recipient);
+        claimable.sweepAfterExpiry(recipient);
+        assertEq(recipient.balance, 1 ether);
+        assertEq(address(claimable).balance, 0);
 
-        assertFalse(drop.isWindowOpen());
-        assertTrue(drop.isClaimed(7));
-        (address claimant, bytes32 leaf, uint64 claimedAt) = drop.claimRecord(7);
+        assertFalse(claimable.isWindowOpen());
+        assertTrue(claimable.isClaimed(7));
+        (address claimant, bytes32 leaf, uint64 claimedAt) = claimable.claimRecord(7);
         assertEq(claimant, donor);
-        assertEq(leaf, ROOT);
+        assertEq(leaf, _leaf());
         assertEq(claimedAt, UNLOCK);
         vm.expectRevert(TimeLockMerkleDropH07.DropExpired.selector);
-        drop.claim(8, ROOT, new bytes32[](0));
+        claimable.claim(8, _leaf(), _validProof());
     }
 
     function testFuzz_ownerCannotSweepBeforeExpiry(uint256 timestamp, uint96 amount) public {

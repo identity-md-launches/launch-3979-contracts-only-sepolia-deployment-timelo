@@ -16,3 +16,5 @@ runs = 1024
 
 [fmt]
 line_length = 110
+# Vendored dependencies stay byte-identical to upstream; see dependencies.lock.json.
+ignore = ["lib/**"]
