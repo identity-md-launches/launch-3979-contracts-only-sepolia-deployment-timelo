@@ -6,5 +6,5 @@
       "constructorArgs": []
     }
   ],
-  "notes": "TimeLockMerkleDropH07 (TLMD07) records one claim per index for Hour 07 of the cee.wtf Secret Santa drop on Sepolia. Claims open at 00:00 UTC on December 31, 2026 and close at 00:00 UTC on January 1, 2027. The contract fixes the Merkle root, claim window and launch owner in code. Claims incur no protocol fees and distribute no tokens or ETH. Only the fixed owner can sweep any ETH balance at or after expiry."
+  "notes": "TimeLockMerkleDropH07 (TLMD07) records one claim per index for Hour 07 of the cee.wtf Secret Santa drop on Sepolia. Claims open at 00:00 UTC on December 31, 2026 and close at 00:00 UTC on January 1, 2027. The contract fixes the Merkle root, claim window and launch owner in code, so its constructor takes no arguments. A claim needs a non-empty proof for the supplied leaf, so the published tree must have at least two leaves; the leaf is not bound on chain to the index or the caller. Claims incur no protocol fees and distribute no tokens or ETH. Only the fixed owner can sweep any ETH balance at or after expiry."
 }
